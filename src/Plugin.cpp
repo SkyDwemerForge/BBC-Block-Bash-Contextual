@@ -5,10 +5,6 @@
 #include "Hooks.h"
 #include "Settings.h"
 
-#ifndef DLLEXPORT
-#define DLLEXPORT __declspec(dllexport)
-#endif
-
 int g_BlockActionID = -1;
 
 void InitializeLogger()
@@ -113,7 +109,7 @@ void GlobalMessageHandler(SKSE::MessagingInterface::Message *msg)
     }
 }
 
-extern "C" DLLEXPORT bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadInterface *skse)
+SKSE_PLUGIN_LOAD(const SKSE::LoadInterface *skse)
 {
     SKSE::Init(skse);
     InitializeLogger();

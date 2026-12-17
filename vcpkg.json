@@ -1,6 +1,15 @@
 {
   "name": "bbc-block-bash-contextual",
   "version-string": "0.0.1",
-  "dependencies": ["fmt", "spdlog", "directxtk", "rapidcsv", "simpleini"],
-  "builtin-baseline": "b94ab47c998b93fe72b0f501eaac70f96328019e"
+  "dependencies": [
+    "fmt",
+    {
+      "name": "spdlog",
+      "features": ["wchar"]
+    },
+    "directxtk",
+    "rapidcsv",
+    "simpleini"
+  ],
+  "builtin-baseline": "17662e6784f0264e366fb0d9d53181fc2e4ee3dc"
 }
