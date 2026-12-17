@@ -25,6 +25,4 @@ namespace InputListener
             const SKSE::ModCallbackEvent *a_event,
             RE::BSTEventSource<SKSE::ModCallbackEvent> *) override;
     };
-
-    void UpdateHoldLogic();
 }

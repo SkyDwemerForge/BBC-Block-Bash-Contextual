@@ -1,5 +1,5 @@
 #include "AnimListener.h"
-#include "BBCState.h"
+#include "BashExecutor.h"
 
 void AnimListener::HandleAnimEvent(const RE::BSAnimationGraphEvent *ev)
 {
@@ -12,19 +12,5 @@ void AnimListener::HandleAnimEvent(const RE::BSAnimationGraphEvent *ev)
         return;
     }
 
-    const std::string_view tag{ev->tag.c_str(), ev->tag.size()};
-    if (!BBC::g_bashOwnedByMod.load(std::memory_order_relaxed))
-        return;
-
-    if (tag == "bashExit" || tag == "bashStop")
-    {
-        const bool alreadyFinished =
-            BBC::g_bashAnimFinished.load(std::memory_order_relaxed);
-
-        if (!alreadyFinished)
-        {
-            BBC::EndOwnedBashNow();
-            BBC_DEBUG_LOG("[BBC] MarkBashAnimFinished after {}", tag);
-        }
-    }
+    BashExecutor::OnAnimEvent({ev->tag.c_str(), ev->tag.size()});
 }

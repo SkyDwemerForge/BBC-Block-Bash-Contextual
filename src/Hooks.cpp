@@ -3,7 +3,7 @@
 #include "PCH.h"
 #include "HookUtil.hpp"
 #include "InputHandler.h"
-#include "BBCState.h"
+#include "BashExecutor.h"
 #include "AnimListener.h"
 
 namespace Hooks
@@ -17,18 +17,12 @@ namespace Hooks
 
             static void thunk(RE::BSTEventSource<RE::InputEvent *> *a_dispatcher, RE::InputEvent *const *a_events)
             {
-                if (!a_events)
-                    return;
-
-                RE::InputEvent *head = const_cast<RE::InputEvent *>(*a_events);
-
-                InputHandler::ProcessAndFilter(&head);
+                InputHandler::OnInputPoll(a_events);
 
                 if (func == 0)
                     return;
 
-                RE::InputEvent *const arr[2]{head, nullptr};
-                reinterpret_cast<Fn *>(func)(a_dispatcher, arr);
+                reinterpret_cast<Fn *>(func)(a_dispatcher, a_events);
             }
 
             static void Install()
@@ -81,8 +75,7 @@ namespace Hooks
                     BBC_DEBUG_LOG("[GraphNotify] event={}", tag);
                     if (tag == "bashStart" || tag == "bashPowerStart")
                     {
-                        const bool own =
-                            BBC::g_bashOwnedByMod.load(std::memory_order_relaxed);
+                        const bool own = BashExecutor::IsSendingOwnEvent();
 
                         BBC_DEBUG_LOG("[GraphNotify] event={} own={}", tag, own);
 
