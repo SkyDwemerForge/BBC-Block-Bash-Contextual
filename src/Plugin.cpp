@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "ActionRegistry.h"
+#include "BashMark.h"
 #include "InputListener.h"
 #include "Hooks.h"
 #include "Settings.h"
@@ -44,6 +45,7 @@ void GlobalMessageHandler(SKSE::MessagingInterface::Message *msg)
     {
         Settings::Load();
         spdlog::info("[MSG] kDataLoaded");
+        BashMark::Init();
         Hooks::Install_Hooks();
         spdlog::info("[MSG] Hooks installed.");
         InputListener::InputListener::Register();

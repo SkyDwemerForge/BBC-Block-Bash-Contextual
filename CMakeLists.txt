@@ -35,6 +35,9 @@ target_include_directories(${PROJECT_NAME}
 
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_23)
 
+# Debug-only diagnostics: [Hit] detour, [Debug] bVanillaReference and the [Ref] log lines.
+target_compile_definitions(${PROJECT_NAME} PRIVATE $<$<CONFIG:Debug>:BBC_DIAGNOSTICS>)
+
 target_precompile_headers(${PROJECT_NAME} PRIVATE include/PCH.h)
 
 include(cmake/detours.cmake)

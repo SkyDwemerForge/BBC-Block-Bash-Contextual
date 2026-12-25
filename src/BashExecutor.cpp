@@ -1,5 +1,6 @@
 #include "BashExecutor.h"
 
+#include "BashMark.h"
 #include "Settings.h"
 
 // Bash flow, as the behavior graph (bashbehavior) defines it:
@@ -16,6 +17,11 @@
 // The graph flags the whole bash with the IsBashing variable, which frees the executor when it
 // clears; bashExit/bashStop free it too, and a strike the graph never starts is dropped after
 // kAcceptWindowPolls input polls, so the state never stays stuck.
+//
+// The game only counts a hit as a bash when the actor's current attack and attack state say so,
+// and its action system writes them, not the graph. So every bashStart/bashPowerStart the graph
+// accepts records that mark (BashMark), and once the executor is idle again the mark is cleared
+// if the game has not replaced it.
 namespace
 {
     using BashExecutor::Kind;
@@ -45,13 +51,41 @@ namespace
         return kind == Kind::Bash ? "Bash" : "Power Bash";
     }
 
-    void SendOwnEvent(RE::PlayerCharacter *player, const char *eventName)
+    const char *ToString(Phase phase)
+    {
+        switch (phase)
+        {
+        case Phase::Idle:
+            return "Idle";
+        case Phase::Starting:
+            return "Starting";
+        case Phase::Pending:
+            return "Pending";
+        case Phase::Active:
+            return "Active";
+        }
+        return "?";
+    }
+
+    // Main thread only: also logs the player's bash mark at the change.
+    void SetPhase(RE::PlayerCharacter *player, Phase to)
+    {
+        const Phase from = g_phase.exchange(to);
+        if (from != to)
+            BBC_DEBUG_LOG("[BashMark] Phase {}->{}: {}", ToString(from), ToString(to), BashMark::Describe(player));
+    }
+
+    bool SendOwnEvent(RE::PlayerCharacter *player, const char *eventName)
     {
         g_sendingOwnEvent = true;
-        [[maybe_unused]] const bool accepted = player->NotifyAnimationGraph(eventName);
+        const bool accepted = player->NotifyAnimationGraph(eventName);
         g_sendingOwnEvent = false;
 
         BBC_DEBUG_LOG("[Bash] Sent {} (accepted={})", eventName, accepted);
+
+        if (accepted && BashMark::IsBashEvent(eventName))
+            BashMark::Record(player, eventName);
+        return accepted;
     }
 
     bool HasPowerBashPerk(RE::PlayerCharacter *player)
@@ -136,9 +170,9 @@ namespace
         return !player->IsBlocking();
     }
 
-    void Finish(std::string_view why)
+    void Finish(RE::PlayerCharacter *player, std::string_view why)
     {
-        g_phase = Phase::Idle;
+        SetPhase(player, Phase::Idle);
         g_releasePending = false;
         g_awaitingDecision = false;
         BBC_DEBUG_LOG("[Bash] {} finished: {} (sawIsBashing={})", ToString(g_kind), why, g_sawIsBashing);
@@ -150,7 +184,7 @@ namespace
     void SendStrike(RE::PlayerCharacter *player)
     {
         g_startPoll = g_pollCount;
-        g_phase = Phase::Pending;
+        SetPhase(player, Phase::Pending);
 
         if (g_kind == Kind::Bash)
         {
@@ -193,6 +227,14 @@ bool BashExecutor::Request(Kind requested, bool awaitRelease)
     if (!player)
         return false;
 
+#ifdef BBC_DIAGNOSTICS
+    if (Settings::g_vanillaReference)
+    {
+        BBC_DEBUG_LOG("[Bash] {} ignored: vanilla reference mode", ToString(requested));
+        return false;
+    }
+#endif
+
     if (g_phase != Phase::Idle)
     {
         if (requested == Kind::PowerBash && g_awaitingDecision)
@@ -220,7 +262,7 @@ bool BashExecutor::Request(Kind requested, bool awaitRelease)
     if (NeedsBlockFirst(player))
     {
         g_startPoll = g_pollCount;
-        g_phase = Phase::Starting;
+        SetPhase(player, Phase::Starting);
         SendOwnEvent(player, "blockStart");
         return true;
     }
@@ -245,13 +287,50 @@ void BashExecutor::Tick()
 {
     ++g_pollCount;
 
-    const Phase phase = g_phase;
-    if (phase == Phase::Idle)
-        return;
-
     auto *player = RE::PlayerCharacter::GetSingleton();
     if (!player)
         return;
+
+#ifdef BBC_DIAGNOSTICS
+    // Every change of the player's attack state or current attack, in both modes, to see when the
+    // game itself clears the bash mark relative to the hit.
+    {
+        static RE::ATTACK_STATE_ENUM s_lastState = RE::ATTACK_STATE_ENUM::kNone;
+        static const RE::BGSAttackData *s_lastAttack = nullptr;
+        const auto state = player->AsActorState()->GetAttackState();
+        auto *process = player->GetActorRuntimeData().currentProcess;
+        const RE::BGSAttackData *attack = process && process->high ? process->high->attackData.get() : nullptr;
+        if (state != s_lastState || attack != s_lastAttack)
+        {
+            spdlog::info("[State] {}->{}: {}", static_cast<std::uint32_t>(s_lastState),
+                         static_cast<std::uint32_t>(state), BashMark::Describe(player));
+            s_lastState = state;
+            s_lastAttack = attack;
+        }
+    }
+
+    // In the vanilla reference mode BBC runs no strike, so there are no Phase lines: this logs
+    // the game's own bash at the same points instead (research R10).
+    if (Settings::g_vanillaReference)
+    {
+        static bool s_wasBashing = false;
+        bool bashing = false;
+        player->GetGraphVariableBool("IsBashing", bashing);
+        if (bashing != s_wasBashing)
+        {
+            spdlog::info("[Ref] IsBashing {}: {}", bashing ? "0->1" : "1->0", BashMark::Describe(player));
+            s_wasBashing = bashing;
+        }
+    }
+#endif
+
+    const Phase phase = g_phase;
+    if (phase == Phase::Idle)
+    {
+        // Returns at once when there is no mark of BBC (rule R-4: main thread only).
+        BashMark::ClearIfOwned(player);
+        return;
+    }
 
     if (phase == Phase::Starting)
     {
@@ -263,7 +342,7 @@ void BashExecutor::Tick()
         }
         else if (waited > kAcceptWindowPolls)
         {
-            Finish("block not entered (accept window expired)");
+            Finish(player, "block not entered (accept window expired)");
         }
         return;
     }
@@ -284,17 +363,17 @@ void BashExecutor::Tick()
         if (isBashing)
         {
             g_sawIsBashing = true;
-            g_phase = Phase::Active;
+            SetPhase(player, Phase::Active);
             BBC_DEBUG_LOG("[Bash] {} active after {} polls", ToString(g_kind), g_pollCount - g_startPoll);
         }
         else if (!g_awaitingDecision && sinceDecision > kAcceptWindowPolls)
         {
-            Finish("refused by graph (accept window expired)");
+            Finish(player, "refused by graph (accept window expired)");
         }
     }
     else if (phase == Phase::Active && !isBashing)
     {
-        Finish("IsBashing cleared");
+        Finish(player, "IsBashing cleared");
     }
 }
 
@@ -304,8 +383,12 @@ void BashExecutor::OnAnimEvent(std::string_view tag)
         return;
 
     // Only the atomic phase is touched here: Tick stops at Idle, and Request resets the rest.
-    if (g_phase.exchange(Phase::Idle) != Phase::Idle)
+    // This may run off the main thread, so the bash mark is neither read nor cleared here.
+    if (const Phase from = g_phase.exchange(Phase::Idle); from != Phase::Idle)
+    {
         BBC_DEBUG_LOG("[Bash] Strike finished: {}", tag);
+        BBC_DEBUG_LOG("[BashMark] Phase {}->Idle", ToString(from));
+    }
 }
 
 bool BashExecutor::IsSendingOwnEvent()
